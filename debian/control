@@ -603,6 +603,7 @@ Recommends:
  mariadb-plugin-provider-lzo,
  mariadb-plugin-provider-snappy,
  pv,
+ stunnel,
 Pre-Depends:
  adduser (>= 3.40),
  debconf,
