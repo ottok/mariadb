@@ -1,0 +1,372 @@
+#!/bin/sh
+# dep8 test: exercise mariadbd under its AppArmor profile and fail if the
+# profile would have denied anything.
+#
+# This test should be declared in debian/tests/control with the following
+# restrictions:
+# - needs-root (load/reload AppArmor profiles, read kernel log, run MTR as root)
+# - isolation-machine (AppArmor is not usable inside lxc/Docker containers, so
+#   this cannot run on Salsa CI Docker jobs or ci.debian.net lxc runners, but
+#   works on qemu based runners such as autopkgtest.ubuntu.com)
+# - breaks-testbed (temporarily switches the profile to complain mode and
+#   changes kernel log rate limiting)
+# - skippable (exits 77 if AppArmor or the mariadbd profile is not active)
+# - allow-stderr
+#
+# Manual use on a VM with the packages installed:
+#   sudo debian/tests/apparmor                      # default test list
+#   sudo APPARMOR_MODE=enforce debian/tests/apparmor  # see what actually breaks
+#   sudo debian/tests/apparmor galera.galera_sst_rsync  # run only given tests
+#   sudo MTR_ARGUMENTS_APPEND="--verbose" debian/tests/apparmor
+#
+# HOW IT WORKS
+#
+# By default the profile is reloaded in *complain* mode. In enforce mode the
+# first denial typically breaks the SST and the run reveals only one missing
+# rule at a time. In complain mode everything is allowed but every access that
+# the profile does not permit is logged as apparmor="ALLOWED", so a single run
+# lists all missing rules. At the end the kernel log written during this test
+# is scanned for DENIED/ALLOWED entries for profile="mariadbd" and the test
+# fails if there are any.
+#
+# Phase 1 runs selected MTR tests using the installed /usr/sbin/mariadbd. The
+# profile attaches by path, so mariadbd and everything it spawns (the
+# wsrep_sst_* scripts via popen -> /bin/sh -> 'ix') run under it. Every Galera
+# SST test starts a second node that joins via SST, so each test exercises both
+# the donor and the joiner side of the SST script.
+#
+# Phase 2 starts the real systemd service, which covers what MTR does not: the
+# mysql user, AmbientCapabilities=CAP_IPC_LOCK only, /etc/mysql/mariadb.conf.d,
+# /run/mariadbd and the startup AppArmor notice.
+#
+# KNOWN LIMITATIONS
+#
+# - MTR runs mariadbd as root (--user=root), so capability rules behave
+#   differently than under systemd where mariadbd runs as user mysql.
+# - MTR uses its own config, sockets and ports. The vardir is placed under
+#   /var/lib/mysql/ so the node datadirs at least hit the production datadir
+#   rules instead of the /tmp rules from abstractions/user-tmp.
+# - Kernel audit messages can be rate limited or deduplicated. Rate limiting is
+#   disabled for the duration of the test, but AppArmor may still log repeated
+#   identical events only once. The summary at the end is deduplicated anyway.
+# - Some ALLOWED entries may be harmless noise, e.g. lsof/ss scanning
+#   /proc/<pid>/fd of unrelated processes (ptrace peer=unconfined). Those do not
+#   need to be allowed if the scripts work without them, but should then be
+#   silenced with an explicit 'deny' rule so they stop producing log noise.
+#
+# REVIEW NOTES FOR COMMIT 04e7f5909d8 ("Rework AppArmor Galera helpers")
+#
+# That commit replaced the complain-mode dash child profile with 'ix'
+# inheritance. The direction is right, but the exec list has gaps. The
+# expected log signatures below are what this test should reveal until the
+# profile is fixed. (In complain mode: apparmor="ALLOWED", in enforce mode:
+# apparmor="DENIED".)
+#
+# 1. Exec rules do not match the resolved paths. AppArmor resolves symlinks
+#    before matching exec rules. Per cmake/symlinks.cmake, mysql -> mariadb,
+#    mysqldump -> mariadb-dump and mariabackup -> mariadb-backup, and the
+#    scripts call the mariadb-* names directly anyway
+#    (wsrep_sst_mysqldump.sh:31,37, wsrep_sst_mariabackup.sh:30). mbstream is
+#    the real binary (debian/mariadb-backup.install); xbstream/xtrabackup do
+#    not exist on Debian. Expect:
+#      operation="exec" name="/usr/bin/mariadb"
+#      operation="exec" name="/usr/bin/mariadb-dump"
+#      operation="exec" name="/usr/bin/mariadb-backup"
+#      operation="exec" name="/usr/bin/mbstream"
+#    Fix: add /usr/bin/mariadb, /usr/bin/mariadb-dump, /usr/bin/mariadb-backup
+#    and /usr/bin/mbstream; the mysql*/mariabackup*/xbstream/xtrabackup* names
+#    are mostly redundant.
+#
+# 2. rsync was dropped. The old child profile had '/usr/bin/rsync rix', the new
+#    brace list does not. wsrep_sst_rsync.sh runs both 'rsync' and
+#    'rsync --daemon' (line 879), so the default SST method breaks. Expect:
+#      operation="exec" name="/usr/bin/rsync"
+#
+# 3. Other utilities the scripts call are missing from the list:
+#      mkdir  (wsrep_sst_rsync.sh:1041,1047, wsrep_sst_mariabackup.sh:1084,
+#              1401,1669)
+#      id     (galera_recovery.sh:29, but see 6.)
+#      qpress (wsrep_sst_mariabackup.sh:1532, only if installed)
+#    Also check whether pigz/lz4/pzstd are needed for configurable compressors.
+#    Expect e.g.: operation="exec" name="/usr/bin/mkdir"
+#
+# 4. /sbin/* rules do not match on merged-/usr systems. /sbin is a symlink to
+#    usr/sbin on current Debian/Ubuntu, so '/sbin/ifconfig' resolves to
+#    '/usr/sbin/ifconfig' and is not covered. Something like
+#      /{usr/,}{s,}bin/{ip,ifconfig} rix,
+#    covers both layouts. ifconfig is only used when 'ip' is not available, so
+#    this may not show up in the log on a system that has iproute2.
+#
+# 5. 'ptrace peer=@{profile_name}' from the old child profile was dropped.
+#    Reading /proc/<pid>/fd/ of another process needs ptrace read permission.
+#    lsof, 'ss -p' and the rsync/stunnel daemon PID/port checks in
+#    wsrep_sst_rsync.sh:105-165 now run as mariadbd. Expect:
+#      operation="ptrace" requested_mask="read" peer="mariadbd"
+#    Fix: 'ptrace (read) peer=@{profile_name},'
+#
+# 6. '/usr/bin/galera_recovery rix' is probably unnecessary. systemd runs it
+#    from ExecStart (support-files/mariadb.service.in:84) outside the mariadbd
+#    profile, and it is galera_recovery that starts 'mariadbd --wsrep-recover'.
+#    If this test never logs anything for galera_recovery, drop the rule or
+#    document why it exists.
+#
+# 7. 'ln' is executable but links will be denied: the datadir rules are 'rwk'
+#    with no 'l'. Either drop 'ln' or add 'l' where the scripts need it.
+#    Expect (if used): operation="link"
+#
+# 8. Security trade-off: bash, socat, nc, openssl, chmod, chown, cp, mv etc.
+#    are now executable directly in mariadbd's own profile. That is still
+#    tighter than the old unconfined-in-practice child profile, but a
+#    compromised server (e.g. via a UDF) gets a shell plus network tools. Say
+#    so in a comment/commit message so reviewers see it is deliberate.
+#
+# 9. Comments: the "Minimal essential rules traditionally provided by
+#    abstractions/base ... avoid the past inclusion" text is stale since
+#    abstractions/base is included right above it. The useful per-capability
+#    rationale (sys_nice for Galera gu_thread_setschedparam, dac_* for
+#    root-owned SSL keys) was dropped; consider keeping one line each under the
+#    new (correct) general explanation.
+#
+# 10. '/usr/bin/sh rix' and '/usr/bin/awk' never match because they are
+#     symlinks (to dash, and mawk/gawk via alternatives) whose targets are
+#     already listed. Harmless; drop or comment.
+#
+# 11. The commit mixes the profile restructuring with unrelated cleanups (the
+#     capability comment, the /sys/kernel/security/apparmor/profiles rule).
+#     Consider splitting when squashing.
+
+echo "Running test 'apparmor'"
+set -e
+
+PROFILE_NAME=mariadbd
+PROFILE_FILE=/etc/apparmor.d/mariadbd
+APPARMOR_MODE=${APPARMOR_MODE:-complain}
+ARTIFACTS=${AUTOPKGTEST_ARTIFACTS:-$(mktemp -d)}
+
+# --- Preconditions ----------------------------------------------------------
+# Skip (exit 77) instead of failing when AppArmor is not usable, e.g. inside a
+# container, or when the profile was not loaded by dh_apparmor's postinst.
+if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" != "Y" ]
+then
+  echo "AppArmor is not enabled in the kernel, skipping"
+  exit 77
+fi
+if ! grep -q "^$PROFILE_NAME " /sys/kernel/security/apparmor/profiles 2>/dev/null
+then
+  echo "AppArmor profile '$PROFILE_NAME' is not loaded, skipping"
+  exit 77
+fi
+if ! command -v apparmor_parser >/dev/null
+then
+  echo "apparmor_parser not found, skipping"
+  exit 77
+fi
+
+# --- Setup ------------------------------------------------------------------
+WORKDIR=""
+OLD_PRINTK_RATELIMIT=$(sysctl -n kernel.printk_ratelimit 2>/dev/null || echo 5)
+
+# shellcheck disable=SC2317,SC2329 # invoked via trap
+cleanup() {
+  # Reload without -C to restore the mode declared in the profile file
+  # (enforce, as the profile has no flags=(complain)).
+  apparmor_parser -r "$PROFILE_FILE" || true
+  sysctl -qw kernel.printk_ratelimit="$OLD_PRINTK_RATELIMIT" || true
+  if [ -n "$WORKDIR" ]
+  then
+    rm -rf "$WORKDIR"
+  fi
+}
+trap cleanup 0 INT QUIT ABRT PIPE TERM
+
+if [ "$APPARMOR_MODE" = "complain" ]
+then
+  echo "Reloading profile $PROFILE_NAME in complain mode"
+  apparmor_parser -r -C "$PROFILE_FILE"
+else
+  echo "Reloading profile $PROFILE_NAME in enforce mode"
+  apparmor_parser -r "$PROFILE_FILE"
+fi
+grep "^$PROFILE_NAME " /sys/kernel/security/apparmor/profiles
+
+# Avoid losing AppArmor messages to kernel log rate limiting
+sysctl -qw kernel.printk_ratelimit=0 || true
+
+# Mark the start of this test in the kernel log so only messages written after
+# this point are considered. Works with both dmesg and journalctl -k.
+MARKER="mariadb-apparmor-autopkgtest-start-$$-$(date +%s)"
+echo "$MARKER" > /dev/kmsg
+# If auditd is installed AppArmor messages go to audit.log instead of kmsg
+AUDIT_LOG=/var/log/audit/audit.log
+AUDIT_LOG_START=0
+[ -f "$AUDIT_LOG" ] && AUDIT_LOG_START=$(wc -l < "$AUDIT_LOG")
+
+TEST_RESULT=0
+
+# --- Phase 1: MTR tests under the profile -----------------------------------
+# Stop the system service so the MTR vardir under /var/lib/mysql/ does not
+# show up as a database of the running server.
+if command -v systemctl >/dev/null
+then
+  systemctl stop mariadb || true
+fi
+
+# The vardir must be under /var/lib/mysql/ so the MTR node datadirs match the
+# production datadir rules ('/var/lib/mysql/** rwk') in the profile.
+WORKDIR=$(mktemp -d /var/lib/mysql/mtr-apparmor.XXXXXX)
+mkdir "$WORKDIR/var" "$WORKDIR/tmp"
+echo "using vardir: $WORKDIR/var"
+
+if [ $# -gt 0 ]
+then
+  MTR_TESTS="$*"
+else
+  # Each entry notes which part of the profile it is expected to exercise.
+  MTR_TESTS="
+    galera.galera_sst_rsync
+    galera.galera_sst_rsync2
+    galera.galera_sst_rsync_data_dir
+    galera.galera_ist_rsync
+    galera.galera_sst_encrypted
+    galera.galera_sst_mariabackup
+    galera.galera_sst_mariabackup_data_dir
+    galera.galera_sst_mariabackup_encrypt_with_key
+    galera.galera_sst_mariabackup_qpress
+    galera.galera_ist_mariabackup
+    galera.galera_sst_mysqldump
+    galera.galera_sst_mysqldump_with_key
+    galera.galera_sst_cn_injection
+    main.outfile
+    main.loaddata
+    main.symlink
+    main.plugin
+  "
+  # galera_sst_rsync*, galera_ist_rsync:
+  #   rsync client + 'rsync --daemon', mkdir, port checks with lsof/ss/socat,
+  #   ps/kill of the daemon PID. Expect review notes 2, 3 and 5.
+  # galera_sst_encrypted, galera_sst_cn_injection:
+  #   SST over TLS (socat openssl / stunnel), reading the std_data certs from
+  #   /usr/share/mariadb/mariadb-test/std_data.
+  # galera_sst_mariabackup*, galera_ist_mariabackup:
+  #   mariadb-backup + mbstream streaming over socat, compression and
+  #   encryption, SST log archiving (mkdir). Expect review notes 1 and 3.
+  #   galera_sst_mariabackup_qpress is skipped by MTR if qpress is not
+  #   installed.
+  # galera_sst_mysqldump*:
+  #   mariadb and mariadb-dump clients connecting to the other node. Expect
+  #   review note 1.
+  # main.outfile, main.loaddata, main.symlink, main.plugin:
+  #   non-Galera file access (SELECT INTO OUTFILE, LOAD DATA, DATA/INDEX
+  #   DIRECTORY symlinks) and plugin loading from /usr/lib/mysql/plugin. These
+  #   should produce no log entries; anything logged here is either an MTR
+  #   path that production never uses or a real gap.
+fi
+
+# Galera tests need the wsrep provider; the galera suite is skipped entirely
+# if galera-4 is not installed, which would make this test pass trivially.
+if [ ! -e /usr/lib/galera/libgalera_smm.so ] &&
+   [ ! -e /usr/lib/galera-4/libgalera_smm.so ]
+then
+  echo "WARNING: libgalera_smm.so not found, Galera tests will be skipped"
+fi
+
+cd /usr/share/mariadb/mariadb-test
+echo "starting mariadb-test-run.pl..."
+export MTR_PRINT_CORE=detailed
+# --parallel=1 keeps the log easy to correlate with individual tests.
+# --retry=0 so a flaky failure is visible rather than masked; in complain mode
+# AppArmor itself should never cause an MTR failure.
+# The $MTR_ARGUMENTS_APPEND and $MTR_TESTS are intentionally unquoted
+# shellcheck disable=SC2086
+if perl -I. ./mariadb-test-run.pl \
+    --force --retry=0 --parallel=1 \
+    --testcase-timeout=30 --suite-timeout=120 \
+    --max-save-core=1 --max-save-datadir=1 \
+    --vardir="$WORKDIR/var" --tmpdir="$WORKDIR/tmp" \
+    --xml-report="$ARTIFACTS/apparmor-mtr-junit.xml" \
+    $MTR_ARGUMENTS_APPEND \
+    $MTR_TESTS 2>&1
+then
+  echo "MTR: OK"
+else
+  TEST_RESULT=$?
+  echo "MTR: FAILED (exit code $TEST_RESULT)"
+  # In enforce mode failures here are the expected way the profile gaps show
+  # up. In complain mode they are unrelated to AppArmor.
+  cp -r "$WORKDIR/var/log" "$ARTIFACTS/apparmor-mtr-log" 2>/dev/null || true
+fi
+cd /
+
+# --- Phase 2: real systemd service ------------------------------------------
+# Covers the production setup: user mysql, only CAP_IPC_LOCK, systemd notify,
+# /run/mariadbd socket, /etc/mysql/mariadb.conf.d and the startup notice that
+# reads /sys/kernel/security/apparmor/profiles. Galera is not enabled here, so
+# no SST happens. Expect no log entries.
+if command -v systemctl >/dev/null
+then
+  if systemctl start mariadb
+  then
+    PID=$(systemctl show -p MainPID --value mariadb)
+    # Expect "mariadbd (complain)" or "mariadbd (enforce)"
+    echo "mariadbd PID $PID confinement: $(cat "/proc/$PID/attr/current" || true)"
+    mariadb -e "SELECT VERSION(); SHOW GLOBAL STATUS LIKE 'Uptime';" ||
+      TEST_RESULT=1
+    # Exercise a few common runtime paths of the packaged server
+    mariadb -e "CREATE DATABASE IF NOT EXISTS apparmor_test;
+                CREATE TABLE apparmor_test.t (a INT) ENGINE=InnoDB;
+                INSERT INTO apparmor_test.t VALUES (1),(2),(3);
+                FLUSH TABLES; FLUSH LOGS;
+                DROP DATABASE apparmor_test;" || TEST_RESULT=1
+    systemctl restart mariadb || TEST_RESULT=1
+  else
+    echo "Failed to start mariadb service"
+    systemctl status mariadb || true
+    journalctl -xeu mariadb.service --no-pager | tail -50 || true
+    TEST_RESULT=1
+  fi
+else
+  echo "systemctl not found, skipping phase 2"
+fi
+
+# --- Evaluate AppArmor log --------------------------------------------------
+# Collect all kernel messages since the marker, plus new audit.log lines.
+LOG="$ARTIFACTS/apparmor-kernel.log"
+dmesg | sed -n "/$MARKER/,\$p" > "$LOG"
+if [ -f "$AUDIT_LOG" ]
+then
+  tail -n "+$((AUDIT_LOG_START + 1))" "$AUDIT_LOG" >> "$LOG"
+fi
+
+# Only messages about the mariadbd profile (including any child/hat profiles
+# named mariadbd//...) are relevant.
+VIOLATIONS="$ARTIFACTS/apparmor-violations.log"
+grep -E 'apparmor="(DENIED|ALLOWED)"' "$LOG" |
+  grep -E "profile=\"$PROFILE_NAME(//[^\"]*)?\"" > "$VIOLATIONS" || true
+
+echo
+echo "=== AppArmor violations for profile $PROFILE_NAME ($APPARMOR_MODE mode) ==="
+if [ -s "$VIOLATIONS" ]
+then
+  # Print a deduplicated summary: operation, requested access, path/peer and
+  # the command that triggered it. Use the full log in the artifacts for
+  # details such as pid and denied_mask.
+  sed -E 's/.*apparmor="([A-Z]+)".*operation="([^"]*)".*/\1 \2 &/' "$VIOLATIONS" |
+    while read -r result op rest
+    do
+      name=$(echo "$rest" | grep -o ' name="[^"]*"' | head -n1)
+      peer=$(echo "$rest" | grep -o ' peer="[^"]*"' | head -n1)
+      mask=$(echo "$rest" | grep -o ' requested_mask="[^"]*"' | head -n1)
+      comm=$(echo "$rest" | grep -o ' comm="[^"]*"' | head -n1)
+      echo "$result $op$mask$name$peer$comm"
+    done | sort | uniq -c | sort -rn
+  echo
+  echo "Full entries: $VIOLATIONS"
+  echo "FAILED: profile $PROFILE_NAME does not cover everything mariadbd did"
+  TEST_RESULT=1
+else
+  echo "none"
+fi
+
+# Don't quote the variable passed to exit to ensure it stays as a number
+# shellcheck disable=SC2086
+exit $TEST_RESULT

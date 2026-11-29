@@ -43,3 +43,24 @@ Restrictions:
  isolation-container,
  needs-root,
  skippable,
+
+Tests:
+ apparmor,
+Depends:
+ apparmor,
+ galera-4,
+ iproute2,
+ lsof,
+ mariadb-backup,
+ mariadb-server,
+ mariadb-test,
+ procps,
+ pv,
+ rsync,
+ socat,
+Restrictions:
+ allow-stderr,
+ breaks-testbed,
+ isolation-machine,
+ needs-root,
+ skippable,
