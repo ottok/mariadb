@@ -1,4 +1,4 @@
-mariadb (1:11.8.10+ds-1) UNRELEASED; urgency=medium
+mariadb (1:11.8.10+ds-1) unstable; urgency=medium
 
   [ Otto Kekäläinen ]
   * New upstream maintenance release version 11.8.10 with several fixes as noted
@@ -27,6 +27,8 @@ mariadb (1:11.8.10+ds-1) UNRELEASED; urgency=medium
   * Also cherry-pick the following upstream debian/ changes:
     - MDEV-39245: ASCII validation at two points using my_string_repertoire()
     - MDEV-40630: stunnel as Deb/RPM recommends for rsync sst (Closes: #1154976)
+    * MDEV-41140: mariadb-server.postinst chown dereferences symlinks
+      (also explain all the find/chown arguments to avoid future mistakes)
     - Fix inconsistent terminology
   * Explicitly ignore new files added in upstream commit 3977a282 (MDEV-40608)
   * Skip new 32-bit incompatible test main.lotofstack on armhf (MDEV-42362)
@@ -36,11 +38,13 @@ mariadb (1:11.8.10+ds-1) UNRELEASED; urgency=medium
   * Add patch to fix mariadb-dump man page syntax and drop its override
   * Fix misc typos and indentation in debian/ packaging files
   * Salsa CI: Install systemd-tmpfiles for mariadb.org-11.8 upgrade
+  * Salsa CI: Don't run extra MariaDB jobs when the build is skipped/fails
+  * Autopkgtest: Add missing dpkg-dev dependency to smoke test
 
   [ Daniel Lewart ]
   * mariadb-server: drop Recommends: libhtml-template-perl (Closes: #1153074)
 
- -- Otto Kekäläinen <otto@debian.org>  Sun, 22 Nov 2026 22:22:22 +0000
+ -- Otto Kekäläinen <otto@debian.org>  Thu, 03 Dec 2026 03:12:26 +0000
 
 mariadb (1:11.8.9+ds-4) unstable; urgency=medium
 
