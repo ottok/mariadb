@@ -10,6 +10,7 @@ Restrictions:
 Tests:
  smoke,
 Depends:
+ dpkg-dev,
  mariadb-plugin-provider-bzip2,
  mariadb-plugin-provider-lz4,
  mariadb-plugin-provider-lzma,
