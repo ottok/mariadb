@@ -175,9 +175,51 @@ EOF
     # circumstances as it contains scripts that are executed by root.
     set +e
     find "$mariadb_statedir" \( ! -uid 0 -o ! -gid 0 \) -print0 | xargs -0 -r chown 0:0
+
+    # The datadir and logdir are writable by the mysql user, so anything
+    # inside them may be a symlink planted to point at e.g. /etc/shadow.
+    # Running a plain recursive chown/chgrp as root on them would follow such
+    # symlinks and hand ownership of arbitrary files to mysql (MDEV-41140).
+    # Every part of the commands below exists to prevent that, so do not
+    # "simplify" them without understanding each piece:
+    #
+    # - The trailing "/" on the starting directory makes find resolve it if
+    #   the admin has made the datadir itself a symlink (e.g. to /srv/mysql),
+    #   so the real directory is traversed instead of only the symlink itself.
+    #   Symlinks *inside* the directory are still not followed, as find does
+    #   not follow symlinks by default (no -L or -follow here on purpose).
+    # - Only entries that do not already have the right owner/group are
+    #   selected, to avoid needlessly touching every file in a large datadir.
+    # - -execdir runs chown/chgrp from inside the directory containing each
+    #   file and passes it as "./name", instead of a full path. This avoids
+    #   a race where the mysql user swaps a parent directory for a symlink
+    #   between find seeing the file and chown acting on it, which would
+    #   redirect the full path somewhere else.
+    # - find refuses to use -execdir if PATH contains a relative or empty
+    #   entry (such as "." or "::"), as that would let a file in the
+    #   traversed directory be executed as the command. PATH is inherited from
+    #   whoever ran apt/dpkg and may contain such entries, so set a fixed,
+    #   absolute PATH for find to make this work reliably.
+    # - "-h" makes chown/chgrp change the symlink itself instead of the file
+    #   it points to, which is what they would do by default.
+    # - "{} +" passes many files per chown/chgrp invocation instead of one
+    #   process per file.
+    # - stderr of the group change is silenced as before, to keep the output
+    #   clean for any files that cannot be changed (e.g. ext3 .journal above).
     PATH=/bin:/usr/bin find "$mariadb_datadir/" ! -uid "$(id -u mysql)" -execdir chown -h mysql {} +
     PATH=/bin:/usr/bin find "$mariadb_datadir/" -not -group mysql -execdir chgrp -h mysql {} + 2>/dev/null
+
+    # The logdir itself is created by the package (or set up by the admin)
+    # and may intentionally be a symlink, so it is changed without -h.
     chown mysql:adm "$mariadb_logdir"
+    # Only the entries directly in the logdir are adjusted: "-maxdepth 1"
+    # avoids descending into any subdirectories (which mysql could have
+    # replaced with symlinks). As all entries are direct children of the
+    # logdir, there are no intermediate path components to race on, so
+    # xargs is fine here, while "-h" still ensures that symlinks among them
+    # are not followed. The trailing "/" serves the same purpose as above.
+    # "-print0 | xargs -0" keeps file names with spaces or newlines intact,
+    # and "-r" skips running chown at all if find outputs nothing.
     find "$mariadb_logdir/" -maxdepth 1 -print0 | xargs -0 -r chown -h mysql:adm
     chmod 2750 "$mariadb_logdir"
     set -e
