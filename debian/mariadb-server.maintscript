@@ -1,0 +1,3 @@
+# Renamed to /etc/apparmor.d/mariadbd in 1:11.8.6-2. No prior-version, as
+# newer versions in Trixie (e.g. 1:11.8.9+ds-0+deb13u1) still ship this file.
+rm_conffile /etc/apparmor.d/usr.sbin.mariadbd
