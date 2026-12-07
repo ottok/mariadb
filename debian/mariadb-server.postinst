@@ -377,4 +377,8 @@ esac
 
 db_stop # in case invoke fails
 
+# Restore the listening socket before debhelper starts the service.
+#RESTORE_MARIADB_SOCKET#
+restore_socket || echo "Warning: could not restore mariadb.socket" >&2
+
 #DEBHELPER#

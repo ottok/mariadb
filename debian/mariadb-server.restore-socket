@@ -1,0 +1,41 @@
+# Preinst needs this code before dpkg has unpacked the new version.
+MARIADB_SOCKET_FLAG=/run/mariadb-server.socket-was-active
+
+restore_socket() {
+  if [ -n "$DPKG_ROOT" ] || [ ! -d /run/systemd/system ] || [ ! -f "$MARIADB_SOCKET_FLAG" ]
+  then
+    return 0
+  fi
+
+  if ! systemctl --quiet is-active mariadb.socket
+  then
+    # A failed preinst may have left the server running. Systemd cannot
+    # attach a new listening socket to it. Keep the flag for the next try.
+    if systemctl --quiet is-active mariadb.service
+    then
+      echo "Deferring restoration of mariadb.socket while mariadb.service is active" >&2
+      return 0
+    fi
+
+    # deb-systemd-invoke start skips disabled units. Ask the same policy
+    # helper before restoring a socket that the administrator had started.
+    if [ -x /usr/sbin/policy-rc.d ]
+    then
+      local policy_status=0
+      /usr/sbin/policy-rc.d mariadb.socket start || policy_status=$?
+      case "$policy_status" in
+        0|104) ;;
+        *)
+          echo "Deferring restoration of mariadb.socket (policy-rc.d returned $policy_status)" >&2
+          return 0
+          ;;
+      esac
+    fi
+
+    systemctl --system daemon-reload || return 1
+    systemctl --system start mariadb.socket || return 1
+  fi
+
+  systemctl --quiet is-active mariadb.socket || return 1
+  rm -f "$MARIADB_SOCKET_FLAG"
+}

@@ -209,8 +209,13 @@ override_dh_auto_install:
 # Define name used for service, and install mariadb.service on Linux only
 override_dh_installsystemd:
 ifneq (,$(filter linux,$(DEB_HOST_ARCH_OS)))
-	dh_installsystemd -pmariadb-server mariadb.service
+	# Preinst stops the service. A start in postinst joins any start job
+	# already queued through the restored socket.
+	dh_installsystemd -pmariadb-server --no-stop-on-upgrade mariadb.service
 endif
+
+override_dh_installdeb:
+	dh_installdeb --define RESTORE_MARIADB_SOCKET=@debian/mariadb-server.restore-socket
 
 # Change dh_missing from fail to list on non-Linux
 override_dh_missing:
