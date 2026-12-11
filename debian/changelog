@@ -1,3 +1,29 @@
+mariadb (1:11.8.10+ds-0+deb13u1) UNRELEASED; urgency=medium
+
+  * New upstream maintenance release version 11.8.10 with several fixes as noted
+    at https://mariadb.com/docs/release-notes/community-server/11.8/11.8.10
+    and also the following security issues:
+    - CVE-2026-101802
+    - CVE-2026-101796
+    - CVE-2026-101794
+    - CVE-2026-101775
+    - CVE-2026-101747
+    - CVE-2026-101725
+    - CVE-2026-101679
+    - CVE-2026-101619
+    - CVE-2026-101618
+    - CVE-2026-101617
+    - CVE-2026-101615
+    - CVE-2026-101614
+    - CVE-2026-101608
+  * Also amend the 1:11.8.9+ds-1 entry to include newly documented CVEs
+  * Drop patches applied upstream or superseded by upstream changes:
+    - startup banner is superseded by the upstream equivalent
+    - CONC-821 is fixed in the bundled MariaDB Connector/C 3.4.12
+  * Ensure dh_missing runs as intended in debian/rules
+
+ -- Otto Kekäläinen <otto@debian.org>  Fri, 11 Dec 2026 11:11:11 +0000
+
 mariadb (1:11.8.9+ds-0+deb13u1) trixie; urgency=medium
 
   [ Otto Kekäläinen ]
@@ -10,6 +36,24 @@ mariadb (1:11.8.9+ds-0+deb13u1) trixie; urgency=medium
     - CVE-2026-60747
     - CVE-2026-47023
     - CVE-2026-60184
+    - CVE-2026-107823
+    - CVE-2026-107822
+    - CVE-2026-107821
+    - CVE-2026-107819
+    - CVE-2026-107818
+    - CVE-2026-107817
+    - CVE-2026-107816
+    - CVE-2026-107815
+    - CVE-2026-107814
+    - CVE-2026-102523
+    - CVE-2026-101797
+    - CVE-2026-101770
+    - CVE-2026-97380
+    - CVE-2026-92262
+    - CVE-2026-86047
+    - CVE-2026-85985
+    - CVE-2026-85746
+    - CVE-2026-85745
   * Drop patches applied upstream
   * Update configuration traces to match changes in system variables
     - New option innodb-index-shrink (default TRUE)
