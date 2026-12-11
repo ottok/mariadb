@@ -1,5 +1,6 @@
-mariadb (1:11.8.10+ds-0+deb13u1) UNRELEASED; urgency=medium
+mariadb (1:11.8.10+ds-0+deb13u1) trixie-security; urgency=medium
 
+  [ Otto Kekäläinen ]
   * New upstream maintenance release version 11.8.10 with several fixes as noted
     at https://mariadb.com/docs/release-notes/community-server/11.8/11.8.10
     and also the following security issues:
@@ -20,7 +21,14 @@ mariadb (1:11.8.10+ds-0+deb13u1) UNRELEASED; urgency=medium
   * Drop patches applied upstream or superseded by upstream changes:
     - startup banner is superseded by the upstream equivalent
     - CONC-821 is fixed in the bundled MariaDB Connector/C 3.4.12
+  * Also cherry-pick the following upstream debian/ changes:
+    - MDEV-39245: ASCII validation at two points using my_string_repertoire()
+    - MDEV-40630: stunnel as Deb/RPM recommends for rsync sst (Closes: #1154976)
+    - Fix inconsistent terminology
   * Ensure dh_missing runs as intended in debian/rules
+  * Explicitly ignore new files added in upstream commit 3977a282 (MDEV-40608)
+  * Update symbols file to match MariaDB Connector C/C++ 3.4.12 ABI
+  * Update server trace to include new parameters and values
 
  -- Otto Kekäläinen <otto@debian.org>  Fri, 11 Dec 2026 11:11:11 +0000
 
