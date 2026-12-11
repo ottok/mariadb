@@ -61,3 +61,15 @@ usr/share/cmake/mariadb-plugin/mariadb-plugin-config.cmake # Added in upstream 3
 usr/share/cmake/mariadb-plugin/mariadb-plugin-defines.cmake # Added in upstream 3977a282 but not included in packaging by upstream
 usr/share/cmake/mariadb-plugin/mariadb-plugin-targets-relwithdebinfo.cmake # Added in upstream 3977a282 but not included in packaging by upstream
 usr/share/cmake/mariadb-plugin/mariadb-plugin-targets.cmake # Added in upstream 3977a282 but not included in packaging by upstream
+# Intentionally not installed and not tracked before d7ac1c3389b
+usr/bin/mariadb-migrate-config-file
+usr/bin/mysql
+usr/bin/mysql_install_db
+usr/bin/mysql_upgrade
+usr/lib/mysql/plugin/auth_mysql_sha2.so
+usr/lib/mysql/plugin/test_pam_modules/pam_mariadb_mtr.so
+usr/sbin/mysqld
+usr/share/man/man1/mysql_install_db.1
+usr/share/man/man1/mysql_upgrade.1
+usr/share/man/man1/mysql.1
+usr/share/man/man8/mysqld.8
