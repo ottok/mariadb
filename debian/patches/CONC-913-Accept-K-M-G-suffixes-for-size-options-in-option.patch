@@ -1,0 +1,158 @@
+From: Georg Richter <georg@mariadb.com>
+Date: Wed, 16 Dec 2026 02:58:21 +0100
+Subject: CONC-913: Accept K/M/G suffixes for size options in option files
+
+Backport upstream support for binary size suffixes in max_allowed_packet
+and net_buffer_length, including the follow-up fix for a memory leak
+when parsing invalid values.
+
+The original upstream commit incorrectly references CONC-912 instead of
+CONC-913.
+
+Origin: backport, https://github.com/mariadb-corporation/mariadb-connector-c/commit/367fd963f5a900a32a0274e81ba289dbc08266c1
+ https://github.com/mariadb-corporation/mariadb-connector-c/commit/2e76caafcffc61d24f98f7a1f91c8cd18f13fe42
+Bug: https://jira.mariadb.org/browse/CONC-913
+Bug-Debian: https://bugs.debian.org/1154898
+---
+ libmariadb/libmariadb/mariadb_lib.c         | 55 ++++++++++++++++++++++++++---
+ libmariadb/unittest/libmariadb/connection.c | 53 +++++++++++++++++++++++++++
+ 2 files changed, 104 insertions(+), 4 deletions(-)
+
+diff --git a/libmariadb/libmariadb/mariadb_lib.c b/libmariadb/libmariadb/mariadb_lib.c
+index 5b15612..bb13ef4 100644
+--- a/libmariadb/libmariadb/mariadb_lib.c
++++ b/libmariadb/libmariadb/mariadb_lib.c
+@@ -891,6 +891,51 @@ static my_bool options_add_initcommand(struct st_mysql_options *options,
+   return 0;
+ }
+ 
++/* CONC-913: Parse a size with optional K/M/G suffix (case-insensitive).
++   Returns 0 on success, 1 on invalid input or overflow. */
++static int ma_parse_size(const char *str, size_t *res)
++{
++  char *end;
++  unsigned long long val;
++  unsigned int shift= 0;
++
++  if (!str || !*str || *str == '-')
++    return 1;
++  errno= 0;
++  val= strtoull(str, &end, 10);
++  if (errno || end == str)
++    return 1;
++  switch (*end) {
++    case 0:
++      break;
++    case 'k':
++    case 'K':
++      shift= 10;
++      end++;
++      break;
++    case 'm':
++    case 'M':
++      shift= 20;
++      end++;
++      break;
++    case 'g':
++    case 'G':
++      shift= 30; end++; break;
++    default:
++      return 1;
++  }
++
++  if (*end) /* trailing garbage */
++    return 1;
++  if (shift && val > (ULLONG_MAX >> shift))
++    return 1;
++  val<<= shift;
++  if (val > (unsigned long long) SIZE_MAX)
++    return 1;
++  *res= (size_t) val;
++  return 0;
++}
++
+ my_bool _mariadb_set_conf_option(MYSQL *mysql, const char *config_option, const char *config_value)
+ {
+     if (config_option)
+@@ -936,10 +981,12 @@ my_bool _mariadb_set_conf_option(MYSQL *mysql, const char *config_option, const
+                     option_val = &val_int;
+                     break;
+                 case MARIADB_OPTION_SIZET:
+-                    val_sizet = 0;
+-                    if (config_value)
+-                        val_sizet = strtol(config_value, NULL, 10);
+-                    option_val = &val_sizet;
++                    val_sizet= 0;
++                    if (config_value && ma_parse_size(config_value, &val_sizet)) {
++                      free(mutable_option);
++                      return 1;
++                    }
++                    option_val= &val_sizet;
+                     break;
+                 case MARIADB_OPTION_STR:
+                     if (config_value && !config_value[0])
+diff --git a/libmariadb/unittest/libmariadb/connection.c b/libmariadb/unittest/libmariadb/connection.c
+index 5d63086..556b47a 100644
+--- a/libmariadb/unittest/libmariadb/connection.c
++++ b/libmariadb/unittest/libmariadb/connection.c
+@@ -2778,7 +2778,60 @@ static int test_conc626(MYSQL *mysql)
+   return ret;
+ }
+ 
++static int check_size_opt(const char *val, size_t expected)
++{
++  const char *fname= "conc_size_opt.cnf";
++  size_t got= 0;
++  FILE *f= fopen(fname, "w");
++  MYSQL *m;
++
++  FAIL_IF(!f, "cannot create option file");
++  fprintf(f, "[client]\nmax_allowed_packet=%s\n", val);
++  fclose(f);
++
++  m= mysql_init(NULL);
++  mysql_options(m, MYSQL_READ_DEFAULT_FILE, fname);
++  mysql_options(m, MYSQL_READ_DEFAULT_GROUP, "client");
++  if (!my_test_connect(m, hostname, username, password, schema,
++                       port, socketname, 0, 1))
++  {
++    diag("connect failed: %s", mysql_error(m));
++    mysql_close(m);
++    remove(fname);
++    return FAIL;
++  }
++  FAIL_IF(mysql_get_optionv(m, MYSQL_OPT_MAX_ALLOWED_PACKET, &got),
++          "mysql_get_optionv failed");
++  /* the connection must still be usable (the Postfix symptom) */
++  FAIL_IF(mysql_set_character_set(m, "utf8mb4"), mysql_error(m));
++  mysql_close(m);
++  remove(fname);
++  diag("max_allowed_packet=%s -> %lu", val, (unsigned long) got);
++  FAIL_IF(got != expected, "unexpected max_allowed_packet value");
++  return OK;
++}
++
++static int test_conc912(MYSQL *unused __attribute__((unused)))
++{
++  size_t def= 0;
++  MYSQL *m= mysql_init(NULL);
++
++  mysql_get_optionv(m, MYSQL_OPT_MAX_ALLOWED_PACKET, &def);
++  mysql_close(m);
++
++  /* valid values */
++  if (check_size_opt("64M", 64UL << 20) || check_size_opt("64m", 64UL << 20) ||
++      check_size_opt("1K", 1024)        || check_size_opt("4096", 4096))
++    return FAIL;
++  /* invalid values must leave the default untouched */
++  if (check_size_opt("64X", def) || check_size_opt("-1", def) ||
++      check_size_opt("", def)    || check_size_opt("1.5M", def))
++    return FAIL;
++  return OK;
++}
++
+ struct my_tests_st my_tests[] = {
++  {"test_conc912", test_conc912, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
+ #ifdef WIN32
+   {"test_conc760", test_conc760, TEST_CONNECTION_DEFAULT, 0, NULL, NULL},
+ #endif
