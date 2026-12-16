@@ -3,6 +3,7 @@ Section: database
 Maintainer: Debian MySQL Maintainers <pkg-mysql-maint@lists.alioth.debian.org>
 Uploaders:
  Otto Kekäläinen <otto@debian.org>,
+ Aquila Macedo Costa <aquila@debian.org>,
 Build-Depends:
  debhelper-compat (= 14),
  dh-apparmor,
