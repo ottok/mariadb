@@ -14,3 +14,4 @@ cross-compile-fix-migrate-config.patch
 set-default-rundatadir-to-run-mariadb.patch
 Fix-undefined-Table-macro-in-mariadb-dump-man-page.patch
 CONC-913-Accept-K-M-G-suffixes-for-size-options-in-option.patch
+MDEV-43679-fix-log-crash-test-isolation.patch
