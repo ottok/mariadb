@@ -7,3 +7,4 @@ Improve-output-from-mariadb-secure-installation-to-be-mor.patch
 MDEV-37411-suppress-new-warning-about-native-aio.patch
 include-debian-in-test-merge-alter-result.patch
 CONC-913-Accept-K-M-G-suffixes-for-size-options-in-option.patch
+MDEV-43679-fix-log-crash-test-isolation.patch
