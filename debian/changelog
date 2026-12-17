@@ -1,3 +1,18 @@
+mariadb (1:11.8.10+ds-2) UNRELEASED; urgency=medium
+
+  * Add myself to Uploaders
+  * Add libpcre2-dev:native for cross-builds (Closes: #1148756)
+  * Preserve the runtime state of mariadb.socket across upgrades. Prevent
+    unintended socket activation during unpack and restore previously active
+    sockets while respecting policy-rc.d. Thanks to José Miguel Gonçalves and
+    Otto Kekäläinen for their previous work on this fix. (Closes: #1151058)
+  * Backport Connector/C fix for size suffixes in option files (Closes:
+    #1154898)
+  * Fix sporadic main.log_crash test failures caused by leftover entries in
+    mysql.general_log (MDEV-43679)
+
+ -- Aquila Macedo Costa <aquila@debian.org>  Wed, 16 Dec 2026 21:01:57 -0500
+
 mariadb (1:11.8.10+ds-1) unstable; urgency=medium
 
   [ Otto Kekäläinen ]
